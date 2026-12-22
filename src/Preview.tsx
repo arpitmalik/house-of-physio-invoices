@@ -58,6 +58,7 @@ export function Preview({ blob, busy, error }: { blob: Blob | null; busy: boolea
   return (
     <div className="preview" aria-label="Invoice preview" aria-busy={busy}>
       {error ? <p className="preview-error">{error}</p> : null}
+      {pages === 0 && !error ? <p className="preview-loading">Preparing preview… (first visit takes a few seconds)</p> : null}
       <div ref={host} className="pages" />
       <div className="preview-meta">
         {busy ? "Updating…" : pages > 1 ? `${pages} pages` : ""}

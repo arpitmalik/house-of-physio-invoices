@@ -126,3 +126,4 @@ output { display: block; padding: 8px 0; font-weight: 600; }
 @media (max-width: 480px) {
   .badge { display: none; }
 }
+.preview-loading { color: #fff; text-align: center; margin: 40px 16px 0; font-size: 14px; opacity: .85; }
