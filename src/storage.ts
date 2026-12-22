@@ -48,6 +48,7 @@ export const defaultDesign = (): Design => ({
   striped: false,
   pageNumbers: false,
   showStamp: true,
+  emptySignatureLine: false,
   roundOff: true,
   labels: {
     title: "",
@@ -230,3 +231,6 @@ export function importJson(text: string): Saved | null {
 }
 
 export const invoiceNumber = (prefix: string, n: number) => `${prefix}${n}`;
+
+/** name@bank, the shape every UPI app accepts. */
+export const isUpiId = (v: string) => /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9.-]{1,64}$/.test(v.trim());

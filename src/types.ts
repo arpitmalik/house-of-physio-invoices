@@ -106,6 +106,8 @@ export interface Design {
   striped: boolean;
   pageNumbers: boolean;
   showStamp: boolean;
+  /** Print a blank "Authorised signatory" line when no signature image is uploaded. */
+  emptySignatureLine: boolean;
   roundOff: boolean;
   labels: Labels;
   sectionOrder: SectionId[];

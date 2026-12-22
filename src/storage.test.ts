@@ -3,6 +3,7 @@ import {
   applySetup,
   defaultSaved,
   importJson,
+  isUpiId,
   load,
   makeSetupLink,
   normalise,
@@ -118,5 +119,12 @@ describe("presets from older saves", () => {
   it("fills in a missing unit", () => {
     const s = normalise({ settings: { presets: [{ id: "a", name: "Package · 10 sessions", rate: 7000 }, { id: "b", name: "Session", rate: 800 }] } });
     expect(s.settings.presets.map((p) => p.unit)).toEqual(["Package", "Session"]);
+  });
+});
+
+describe("UPI ID check", () => {
+  it("accepts real-looking IDs and refuses typos", () => {
+    for (const ok of ["name@okhdfcbank", "98xxxxxx21@ybl", "first.last-1@paytm", " name@upi "]) expect(isUpiId(ok)).toBe(true);
+    for (const bad of ["", "name", "name@", "@ybl", "na me@ybl", "name@@ybl", "n@ybl", "name@1bank"]) expect(isUpiId(bad)).toBe(false);
   });
 });

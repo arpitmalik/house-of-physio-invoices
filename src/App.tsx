@@ -4,10 +4,11 @@ import { readImage } from "./image";
 import { inr } from "./money";
 import { autoTitle } from "./pdf/InvoiceDocument";
 import { FONTS } from "./pdf/fonts";
-import { fileName, makePdf, totalsFor } from "./pdf/render";
+import QRCode from "qrcode";
+import { fileName, makePdf, totalsFor, upiLink } from "./pdf/render";
 import { Preview } from "./Preview";
 import {
-  applySetup, blankInvoice, defaultDesign, exportJson, importJson, invoiceNumber, load,
+  applySetup, blankInvoice, isUpiId, defaultDesign, exportJson, importJson, invoiceNumber, load,
   makeSetupLink, readSetupHash, save, todayISO, uid,
 } from "./storage";
 import { STATES } from "./states";
@@ -43,14 +44,20 @@ const addDays = (iso: string, days: number) => {
   return todayISO(d);
 };
 
-type Panel = "patient" | "sessions" | "payment" | "invoice" | "clinic" | "design" | "backup";
+type Panel = "patient" | "sessions" | "payment" | "invoice";
+type EditorTab = "invoice" | "clinic" | "design" | "backup";
+const EDITOR_TABS: { id: EditorTab; label: string }[] = [
+  { id: "invoice", label: "Invoice" },
+  { id: "clinic", label: "Clinic" },
+  { id: "design", label: "Design" },
+  { id: "backup", label: "Backup" },
+];
 
 export default function App() {
   const [saved, setSaved] = useState<Saved>(() => load());
   const [invoice, setInvoice] = useState<InvoiceData>(() => blankInvoice(load().settings.nextNumber));
   const [open, setOpen] = useState<Set<Panel>>(() => {
-    const s = load();
-    return new Set<Panel>(s.clinic.address || s.clinic.phone ? ["patient", "sessions"] : ["patient", "sessions", "clinic"]);
+    return new Set<Panel>(["patient", "sessions"]);
   });
   const [blob, setBlob] = useState<Blob | null>(null);
   const [busy, setBusy] = useState(false);
@@ -58,6 +65,7 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [storageOk, setStorageOk] = useState(true);
   const [mobileView, setMobileView] = useState<"edit" | "preview">("edit");
+  const [tab, setTab] = useState<EditorTab>("invoice");
   const [setupLink, setSetupLink] = useState("");
   const importRef = useRef<HTMLInputElement>(null);
 
@@ -270,6 +278,21 @@ export default function App() {
 
       <main className="split">
         <aside className="editor">
+          <div className="editor-tabs" role="tablist" aria-label="Editor sections">
+            {EDITOR_TABS.map((t) => (
+              <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {tab === "invoice" ? (
+          <>
+          {!c.address && !c.phone ? (
+            <button type="button" className="setup-hint" onClick={() => setTab("clinic")}>
+              First time? Add the clinic's address, phone, bank and UPI details once in the <b>Clinic</b> tab →
+            </button>
+          ) : null}
           <Section title="Patient" summary={invoice.patientName} open={open.has("patient")} onToggle={() => toggle("patient")}>
             <Text label="Name" value={invoice.patientName} onChange={(v) => inv("patientName", v)} />
             <div className="row2">
@@ -305,9 +328,9 @@ export default function App() {
                 <div className="item-head">
                   <span>Row {idx + 1}</span>
                   <span className="item-tools">
-                    <button type="button" aria-label="Move up" disabled={idx === 0} onClick={() => moveItem(it.id, -1)}>↑</button>
-                    <button type="button" aria-label="Move down" disabled={idx === invoice.items.length - 1} onClick={() => moveItem(it.id, 1)}>↓</button>
-                    <button type="button" aria-label="Remove row" onClick={() => list("items", (cur) => cur.filter((x) => x.id !== it.id))}>✕</button>
+                    <button type="button" className="btn-move" aria-label="Move up" disabled={idx === 0} onClick={() => moveItem(it.id, -1)}>↑</button>
+                    <button type="button" className="btn-move" aria-label="Move down" disabled={idx === invoice.items.length - 1} onClick={() => moveItem(it.id, 1)}>↓</button>
+                    <button type="button" className="btn-remove" aria-label="Remove row" title="Remove row" onClick={() => list("items", (cur) => cur.filter((x) => x.id !== it.id))}>✕</button>
                   </span>
                 </div>
                 <Text label="Service" value={it.description} onChange={(v) => item(it.id, { description: v })} />
@@ -356,10 +379,10 @@ export default function App() {
                   onChange={(v) => list("payments", (cur) => cur.map((x) => (x.id === p.id ? { ...x, amount: v } : x)))} />
                 <Select<PayMode> label="Paid by" value={p.mode} options={PAY_MODES.map((m) => ({ value: m, label: m }))}
                   onChange={(v) => list("payments", (cur) => cur.map((x) => (x.id === p.id ? { ...x, mode: v } : x)))} />
-                <button type="button" className="link" onClick={() => list("payments", (cur) => cur.filter((x) => x.id !== p.id))}>Remove</button>
+                <button type="button" className="btn-remove text" onClick={() => list("payments", (cur) => cur.filter((x) => x.id !== p.id))}>Remove</button>
               </div>
             ))}
-            <button type="button" className="link" onClick={() => list("payments", (cur) => [...cur, { id: uid(), amount: 0, mode: "Cash" }])}>
+            <button type="button" className="btn-add" onClick={() => list("payments", (cur) => [...cur, { id: uid(), amount: 0, mode: "Cash" }])}>
               + {invoice.payments.length ? "Split payment (add another)" : "Add a payment"}
             </button>
             <p className="sum">
@@ -370,9 +393,14 @@ export default function App() {
               <Text label="Due date" type="date" value={invoice.dueDate} onChange={(v) => inv("dueDate", v)} />
               <div className="field">
                 <label>&nbsp;</label>
-                <button type="button" className="chip" onClick={() => inv("dueDate", addDays(invoice.date, settings.dueDays))}>
-                  + {settings.dueDays} days
-                </button>
+                <div className="inline-btns">
+                  <button type="button" className="chip" onClick={() => inv("dueDate", addDays(invoice.date, settings.dueDays))}>
+                    + {settings.dueDays} days
+                  </button>
+                  {invoice.dueDate ? (
+                    <button type="button" className="btn-remove text" onClick={() => inv("dueDate", "")}>Remove due date</button>
+                  ) : null}
+                </div>
               </div>
             </div>
           </Section>
@@ -391,14 +419,19 @@ export default function App() {
               <div key={f.id} className="row3 pay">
                 <Text label="Label" value={f.label} onChange={(v) => list("customFields", (cur) => cur.map((x) => (x.id === f.id ? { ...x, label: v } : x)))} />
                 <Text label="Value" value={f.value} onChange={(v) => list("customFields", (cur) => cur.map((x) => (x.id === f.id ? { ...x, value: v } : x)))} />
-                <button type="button" className="link" onClick={() => list("customFields", (cur) => cur.filter((x) => x.id !== f.id))}>Remove</button>
+                <button type="button" className="btn-remove text" onClick={() => list("customFields", (cur) => cur.filter((x) => x.id !== f.id))}>Remove</button>
               </div>
             ))}
-            <button type="button" className="link" onClick={() => list("customFields", (cur) => [...cur, { id: uid(), label: "", value: "" }])}>+ Add field (e.g. Next visit)</button>
+            <button type="button" className="btn-add" onClick={() => list("customFields", (cur) => [...cur, { id: uid(), label: "", value: "" }])}>+ Add field (e.g. Next visit)</button>
             <Area label="Notes (this invoice only)" value={invoice.notes} onChange={(v) => inv("notes", v)} />
           </Section>
 
-          <Section title="Clinic details (saved)" summary={c.address ? c.name : "Fill once"} open={open.has("clinic")} onToggle={() => toggle("clinic")}>
+          </>
+          ) : null}
+
+          {tab === "clinic" ? (
+          <div className="tab-body">
+            <SavedNote ok={storageOk} />
             <Text label="Clinic name" value={c.name} onChange={(v) => clinic("name", v)} />
             <Area label="Address" rows={2} value={c.address} onChange={(v) => clinic("address", v)} />
             <div className="row2">
@@ -418,10 +451,11 @@ export default function App() {
             </div>
             <div className="row2 images">
               <ImagePick label="Logo" value={c.logo} onPick={(f) => uploadImage("logo", f)} onClear={() => clinic("logo", "")} />
-              <ImagePick label="Signature" value={c.signature} onPick={(f) => uploadImage("signature", f)} onClear={() => clinic("signature", "")} />
+              <ImagePick label="Signature (optional)" value={c.signature} onPick={(f) => uploadImage("signature", f)} onClear={() => clinic("signature", "")} />
             </div>
             <h4>Payment details</h4>
-            <Text label="UPI ID (adds a QR code)" value={c.upiId} onChange={(v) => clinic("upiId", v.trim())} />
+            <Text label="UPI ID (adds a QR code)" placeholder="name@okhdfcbank" value={c.upiId} onChange={(v) => clinic("upiId", v.trim())} />
+            <UpiQr saved={saved} invoice={invoice} balance={totals.balance} />
             <Text label="Account holder name" value={c.accountName} onChange={(v) => clinic("accountName", v)} />
             <div className="row2">
               <Text label="Account number" inputMode="numeric" value={c.accountNumber} onChange={(v) => clinic("accountNumber", v)} />
@@ -435,15 +469,17 @@ export default function App() {
                 <Text label="Service" value={p.name} onChange={(v) => presetList((cur) => cur.map((x) => (x.id === p.id ? { ...x, name: v } : x)))} />
                 <Num label="Price ₹" value={p.rate} onChange={(v) => presetList((cur) => cur.map((x) => (x.id === p.id ? { ...x, rate: v } : x)))} />
                 <Text label="Unit" value={p.unit} onChange={(v) => presetList((cur) => cur.map((x) => (x.id === p.id ? { ...x, unit: v } : x)))} />
-                <button type="button" className="link" onClick={() => presetList((cur) => cur.filter((x) => x.id !== p.id))}>Remove</button>
+                <button type="button" className="btn-remove text" onClick={() => presetList((cur) => cur.filter((x) => x.id !== p.id))}>Remove</button>
               </div>
             ))}
-            <button type="button" className="link" onClick={() => presetList((cur) => [...cur, { id: uid(), name: "New service", rate: 0, unit: "Session" }])}>+ Add service</button>
+            <button type="button" className="btn-add" onClick={() => presetList((cur) => [...cur, { id: uid(), name: "New service", rate: 0, unit: "Session" }])}>+ Add service</button>
             <Num label="Due date shortcut (days)" step="1" value={settings.dueDays} onChange={(v) => setting("dueDays", Math.floor(v))} />
-          </Section>
+          </div>
+          ) : null}
 
-          <Section title="Design" summary={`${TEMPLATES.find((t) => t.value === d.template)?.label} · ${FONTS.find((f) => f.id === d.font)?.label.split(" (")[0]}`}
-            open={open.has("design")} onToggle={() => toggle("design")}>
+          {tab === "design" ? (
+          <div className="tab-body">
+            <SavedNote ok={storageOk} />
             <Select<TemplateId> label="Template" value={d.template} onChange={(v) => design("template", v)} options={TEMPLATES} />
             <div className="field">
               <label>Accent colour</label>
@@ -489,9 +525,9 @@ export default function App() {
                 <Check label={SECTION_NAMES[id]} checked={!d.hiddenSections.includes(id)}
                   onChange={(on) => design("hiddenSections", on ? d.hiddenSections.filter((x) => x !== id) : [...d.hiddenSections, id])} />
                 <span className="item-tools">
-                  <button type="button" aria-label={`Move ${SECTION_NAMES[id]} up`} disabled={i === 0}
+                  <button type="button" className="btn-move" aria-label={`Move ${SECTION_NAMES[id]} up`} disabled={i === 0}
                     onClick={() => { const o = [...d.sectionOrder]; [o[i - 1], o[i]] = [o[i], o[i - 1]]; design("sectionOrder", o); }}>↑</button>
-                  <button type="button" aria-label={`Move ${SECTION_NAMES[id]} down`} disabled={i === d.sectionOrder.length - 1}
+                  <button type="button" className="btn-move" aria-label={`Move ${SECTION_NAMES[id]} down`} disabled={i === d.sectionOrder.length - 1}
                     onClick={() => { const o = [...d.sectionOrder]; [o[i + 1], o[i]] = [o[i], o[i + 1]]; design("sectionOrder", o); }}>↓</button>
                 </span>
               </div>
@@ -506,19 +542,25 @@ export default function App() {
             <h4>Extras</h4>
             <div className="checks">
               <Check label="Paid / Part paid stamp" checked={d.showStamp} onChange={(v) => design("showStamp", v)} />
+              <Check label="Empty signature line (when no signature uploaded)" checked={d.emptySignatureLine} onChange={(v) => design("emptySignatureLine", v)} />
               <Check label="Round off to the rupee" checked={d.roundOff} onChange={(v) => design("roundOff", v)} />
               <Check label="Striped rows" checked={d.striped} onChange={(v) => design("striped", v)} />
               <Check label="Page numbers" checked={d.pageNumbers} onChange={(v) => design("pageNumbers", v)} />
             </div>
-            <button type="button" className="link danger" onClick={() => {
+            <button type="button" className="btn-remove text reset" onClick={() => {
               if (window.confirm("Reset the design to the default? Clinic details stay.")) setSaved((s) => ({ ...s, design: defaultDesign() }));
             }}>Reset design</button>
-          </Section>
+          </div>
+          ) : null}
 
-          <Section title="Other devices & backup" open={open.has("backup")} onToggle={() => toggle("backup")}>
+          {tab === "backup" ? (
+          <div className="tab-body">
             <p className="hint">
-              Everything is saved only in this browser. To use it on your phone or another computer, open the setup link there.
-              Logo and signature aren't in the link; add them once on each device, or use the backup file.
+              Your clinic details and design are saved automatically in this browser. Two things can still wipe them:
+              clearing the browser's history/site data, or opening the app at a different address. Download a backup
+              file now and then (and after big changes) and keep it on your computer or Google Drive.
+              To use the app on your phone or another computer, open the setup link there, or load the backup file.
+              Logo and signature aren't in the link, but they are in the backup file.
             </p>
             <button type="button" className="chip" onClick={copySetupLink}>Copy setup link</button>
             {setupLink ? (
@@ -533,7 +575,8 @@ export default function App() {
               <input ref={importRef} type="file" accept="application/json,.json" hidden
                 onChange={(e) => { void doImport(e.target.files?.[0]); e.target.value = ""; }} />
             </div>
-          </Section>
+          </div>
+          ) : null}
         </aside>
 
         <Preview blob={blob} busy={busy} error={error} />
@@ -554,6 +597,45 @@ export default function App() {
   );
 }
 
+/** Live preview of the UPI QR that prints on the invoice, so it can be tested with a phone right away. */
+function UpiQr({ saved, invoice, balance }: { saved: Saved; invoice: InvoiceData; balance: number }) {
+  const id = saved.clinic.upiId.trim();
+  const valid = isUpiId(id);
+  const [src, setSrc] = useState("");
+  // A test QR without an amount, so scanning it never asks to pay a specific sum.
+  const link = valid ? upiLink(saved, invoice, 0) : "";
+  useEffect(() => {
+    let live = true;
+    if (!link) return setSrc("");
+    QRCode.toDataURL(link, { margin: 1, width: 240 }).then((u) => live && setSrc(u)).catch(() => live && setSrc(""));
+    return () => {
+      live = false;
+    };
+  }, [link]);
+  if (!id) return null;
+  if (!valid) return <p className="warn">That doesn't look like a UPI ID. It should look like name@bank (e.g. name@okhdfcbank).</p>;
+  return (
+    <div className="upi-preview">
+      {src ? <img src={src} alt={`UPI QR code for ${id}`} /> : null}
+      <div>
+        <b>QR code ready</b>
+        <p className="hint">
+          Scan it with your phone's UPI app to check it opens the right name. On invoices it prints with the amount due
+          {balance > 0 ? ` (now ${inr(balance)})` : ""}, and it's left off once a bill is fully paid.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function SavedNote({ ok }: { ok: boolean }) {
+  return ok ? (
+    <p className="saved-note">✓ Saved automatically in this browser as you type. Next time you open the app it's all here, no import needed.</p>
+  ) : (
+    <p className="warn">Not saving: this browser is blocking storage (private window?). Use Backup → Download backup file.</p>
+  );
+}
+
 function ImagePick({ label, value, onPick, onClear }: { label: string; value: string; onPick: (f: File | undefined) => void; onClear: () => void }) {
   return (
     <div className="field">
@@ -565,7 +647,7 @@ function ImagePick({ label, value, onPick, onClear }: { label: string; value: st
           <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden
             onChange={(e) => { onPick(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
-        {value ? <button type="button" className="link" onClick={onClear}>Remove</button> : null}
+        {value ? <button type="button" className="btn-remove text" onClick={onClear}>Remove</button> : null}
       </div>
     </div>
   );

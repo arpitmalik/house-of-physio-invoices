@@ -6,21 +6,24 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 /** Draws the real PDF onto canvases, so the preview looks the same on every browser and phone. */
 export function Preview({ blob, busy, error }: { blob: Blob | null; busy: boolean; error: string }) {
+  const box = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const [pages, setPages] = useState(0);
-  const [width, setWidth] = useState(0);
+  const [size, setSize] = useState({ w: 0, h: 0 });
 
-  // Redraw when the preview changes size (window resize, phone Edit/Preview switch).
+  // Redraw when the preview area changes size (window resize, phone Edit/Preview switch).
   useEffect(() => {
-    const el = host.current;
+    const el = box.current;
     if (!el) return;
-    const ro = new ResizeObserver(([e]) => setWidth(Math.round(e.contentRect.width / 40) * 40));
+    const ro = new ResizeObserver(([e]) =>
+      setSize({ w: Math.round(e.contentRect.width / 20) * 20, h: Math.round(e.contentRect.height / 20) * 20 }),
+    );
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
   useEffect(() => {
-    if (!blob || !host.current || width < 80) return;
+    if (!blob || !host.current || size.w < 80 || size.h < 80) return;
     let cancelled = false;
     const el = host.current;
     (async () => {
@@ -28,13 +31,14 @@ export function Preview({ blob, busy, error }: { blob: Blob | null; busy: boolea
       const task = pdfjs.getDocument({ data });
       const doc = await task.promise;
       if (cancelled) return;
-      const target = Math.min(el.clientWidth - 32, 900);
       const ratio = window.devicePixelRatio || 1;
       const canvases: HTMLCanvasElement[] = [];
       for (let n = 1; n <= doc.numPages; n++) {
         const page = await doc.getPage(n);
         const base = page.getViewport({ scale: 1 });
-        const vp = page.getViewport({ scale: (target / base.width) * ratio });
+        // Fit the whole page inside the preview area (width and height), leaving a small margin.
+        const fit = Math.min((size.w - 32) / base.width, (size.h - 32) / base.height);
+        const vp = page.getViewport({ scale: Math.max(fit, 0.2) * ratio });
         const c = document.createElement("canvas");
         c.width = vp.width;
         c.height = vp.height;
@@ -53,10 +57,10 @@ export function Preview({ blob, busy, error }: { blob: Blob | null; busy: boolea
     return () => {
       cancelled = true;
     };
-  }, [blob, width]);
+  }, [blob, size]);
 
   return (
-    <div className="preview" aria-label="Invoice preview" aria-busy={busy}>
+    <div ref={box} className="preview" aria-label="Invoice preview" aria-busy={busy}>
       {error ? <p className="preview-error">{error}</p> : null}
       {pages === 0 && !error ? <p className="preview-loading">Preparing preview… (first visit takes a few seconds)</p> : null}
       <div ref={host} className="pages" />

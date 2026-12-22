@@ -2,7 +2,7 @@ import { pdf } from "@react-pdf/renderer";
 import QRCode from "qrcode";
 import { createElement } from "react";
 import { calculate, type Totals } from "../money";
-import { invoiceNumber } from "../storage";
+import { invoiceNumber, isUpiId } from "../storage";
 import type { InvoiceData, Saved } from "../types";
 import { registerFonts } from "./fonts";
 import { InvoiceDocument } from "./InvoiceDocument";
@@ -17,19 +17,22 @@ export function totalsFor(saved: Saved, invoice: InvoiceData): Totals {
 }
 
 export function upiLink(saved: Saved, invoice: InvoiceData, balancePaise: number): string {
-  const p = new URLSearchParams();
-  p.set("pa", saved.clinic.upiId.trim());
-  p.set("pn", saved.clinic.accountName || saved.clinic.name);
-  if (balancePaise > 0) p.set("am", (balancePaise / 100).toFixed(2));
-  p.set("cu", "INR");
-  p.set("tn", `Invoice ${invoiceNumber(saved.settings.prefix, invoice.number)}`);
-  return `upi://pay?${p.toString()}`;
+  // Standard UPI link: "@" kept as is, spaces as %20 (some UPI apps show "+" literally).
+  const enc = (v: string) => encodeURIComponent(v).replace(/%40/g, "@");
+  const parts = [
+    `pa=${enc(saved.clinic.upiId.trim())}`,
+    `pn=${enc(saved.clinic.accountName || saved.clinic.name)}`,
+  ];
+  if (balancePaise > 0) parts.push(`am=${(balancePaise / 100).toFixed(2)}`);
+  parts.push("cu=INR", `tn=${enc(`Invoice ${invoiceNumber(saved.settings.prefix, invoice.number)}`)}`);
+  return `upi://pay?${parts.join("&")}`;
 }
 
 export async function makePdf(saved: Saved, invoice: InvoiceData): Promise<Blob> {
   registerFonts();
   const totals = totalsFor(saved, invoice);
-  const qr = saved.clinic.upiId.trim()
+  // Only a well-formed UPI ID gets a QR, so a typo never prints a code that fails to scan.
+  const qr = isUpiId(saved.clinic.upiId)
     ? await QRCode.toDataURL(upiLink(saved, invoice, totals.balance), { margin: 1, width: 300 })
     : "";
   const doc = createElement(InvoiceDocument, { saved, invoice, totals, qr });

@@ -63,10 +63,12 @@ export function InvoiceDocument({ saved, invoice, totals, qr }: DocProps) {
     return !hiddenCols.has(c);
   };
   const hidden = new Set<SectionId>(design.hiddenSections);
-  // Nothing left to pay: a "scan to pay" QR is pointless, and the receipt drops bank details to stay on one page.
+  // Nothing left to pay: no "scan to pay" QR and no bank details (keeps the account number off paid bills).
   const nothingDue = totals.total > 0 && totals.balance <= 0;
-  if (nothingDue) hidden.add("qr");
-  if (nothingDue && design.template === "receipt") hidden.add("bank");
+  if (nothingDue) {
+    hidden.add("qr");
+    hidden.add("bank");
+  }
   const paid = totals.paid;
   const stamp =
     design.showStamp && paid > 0 && totals.total > 0
@@ -146,7 +148,8 @@ export function InvoiceDocument({ saved, invoice, totals, qr }: DocProps) {
         <Text style={s.small}>{clinic.terms}</Text>
       </View>
     ) : null,
-    signature: (
+    // Optional: only with an uploaded signature, or when an empty signing line is turned on.
+    signature: clinic.signature || design.emptySignatureLine ? (
       <View style={[s.block, { alignItems: "flex-end" }]} wrap={false}>
         {clinic.signature ? (
           <Image src={clinic.signature} style={{ height: 40, maxWidth: 160, objectFit: "contain" }} />
@@ -155,7 +158,7 @@ export function InvoiceDocument({ saved, invoice, totals, qr }: DocProps) {
         )}
         <Text style={s.signLine}>Authorised signatory for {clinic.name}</Text>
       </View>
-    ),
+    ) : null,
   };
 
   return (
