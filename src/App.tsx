@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Area, Check, Num, Section, Select, Text } from "./fields";
+import {
+  clashWith, emptyHistory, forget, importHistory, loadHistory, mergeHistory, nextFor, remember, saveHistory, search,
+  type History, type PastInvoice,
+} from "./history";
 import { readImage } from "./image";
 import { inr } from "./money";
 import { autoTitle } from "./pdf/InvoiceDocument";
@@ -45,9 +49,10 @@ const addDays = (iso: string, days: number) => {
 };
 
 type Panel = "patient" | "sessions" | "payment" | "invoice";
-type EditorTab = "invoice" | "clinic" | "design" | "backup";
+type EditorTab = "invoice" | "history" | "clinic" | "design" | "backup";
 const EDITOR_TABS: { id: EditorTab; label: string }[] = [
   { id: "invoice", label: "Invoice" },
+  { id: "history", label: "History" },
   { id: "clinic", label: "Clinic" },
   { id: "design", label: "Design" },
   { id: "backup", label: "Backup" },
@@ -68,18 +73,21 @@ export default function App() {
   const [tab, setTab] = useState<EditorTab>("invoice");
   const [setupLink, setSetupLink] = useState("");
   const importRef = useRef<HTMLInputElement>(null);
+  const [history, setHistory] = useState<History>(() => loadHistory());
+  const [historyOk, setHistoryOk] = useState(true);
 
   const totals = useMemo(() => totalsFor(saved, invoice), [saved, invoice]);
   const number = invoiceNumber(saved.settings.prefix, invoice.number);
 
   // ----- saving -----
   useEffect(() => setStorageOk(save(saved)), [saved]);
+  useEffect(() => setHistoryOk(saveHistory(history)), [history]);
 
   // ----- setup link in the address bar -----
   useEffect(() => {
     const incoming = readSetupHash(window.location.hash);
     if (!incoming) return;
-    history.replaceState(null, "", window.location.pathname + window.location.search);
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
     if (window.confirm("Load the clinic details and design from this link? This replaces what's saved in this browser.")) {
       setSaved((cur) => applySetup(cur, incoming));
       setInvoice((inv) => ({ ...inv, number: incoming.settings.nextNumber }));
@@ -152,12 +160,27 @@ export default function App() {
   const freshBlob = async () => (busy || !blob ? makePdf(saved, invoice) : blob);
 
   const afterExport = () => {
+    setHistory((h) => remember(h, {
+      number, savedAt: new Date().toISOString(), total: totals.total, balance: totals.balance, invoice,
+    }));
     if (saved.settings.autoNumber && invoice.number >= saved.settings.nextNumber) {
       setting("nextNumber", invoice.number + 1);
     }
   };
 
+  /** Two patients must not end up with the same invoice number, or the first one's copy would be lost. */
+  const numberIsFree = () => {
+    const other = clashWith(history, number, invoice);
+    return !other || window.confirm(
+      `${number} was already used for ${other.invoice.patientName || "another patient"}. Use it again? The saved copy will be replaced.`,
+    );
+  };
+
   const download = async () => {
+    if (numberIsFree()) await downloadFile();
+  };
+
+  const downloadFile = async () => {
     try {
       const b = await freshBlob();
       const url = URL.createObjectURL(b);
@@ -174,6 +197,7 @@ export default function App() {
   };
 
   const share = async () => {
+    if (!numberIsFree()) return;
     try {
       const b = await freshBlob();
       const file = new File([b], fileName(saved, invoice), { type: "application/pdf" });
@@ -181,7 +205,7 @@ export default function App() {
         await navigator.share({ files: [file], title: `${saved.clinic.name} ${number}` });
         afterExport();
       } else {
-        await download();
+        await downloadFile();
         flash("Sharing isn't available here, so the PDF was downloaded instead.");
       }
     } catch (e) {
@@ -191,18 +215,36 @@ export default function App() {
   };
 
   const print = async () => {
+    if (!numberIsFree()) return;
     const b = await freshBlob();
     const url = URL.createObjectURL(b);
     const w = window.open(url, "_blank");
     if (!w) {
       flash("Pop-up blocked. Use Download, then print the file.");
       URL.revokeObjectURL(url);
-    } else setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } else {
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      afterExport();
+    }
+  };
+
+  /** Asks before what's on screen is replaced, unless it's empty or already kept in History exactly as it is. */
+  const mayReplace = (question: string) => {
+    const filled = invoice.patientName || invoice.items.length;
+    const kept = history.items.some((x) => x.number === number && JSON.stringify(x.invoice) === JSON.stringify(invoice));
+    return !filled || kept || window.confirm(question);
+  };
+
+  const openPast = (next: InvoiceData, message: string) => {
+    if (!mayReplace("Open this invoice? The patient and sessions on screen will be replaced.")) return;
+    setInvoice(next);
+    setTab("invoice");
+    setMobileView("edit");
+    flash(message);
   };
 
   const newInvoice = () => {
-    const filled = invoice.patientName || invoice.items.length;
-    if (filled && !window.confirm("Start a new invoice? The patient and sessions on screen will be cleared.")) return;
+    if (!mayReplace("Start a new invoice? The patient and sessions on screen will be cleared.")) return;
     setInvoice(blankInvoice(saved.settings.nextNumber));
     setMobileView("edit");
   };
@@ -217,7 +259,7 @@ export default function App() {
   };
 
   const doExport = () => {
-    const url = URL.createObjectURL(new Blob([exportJson(saved)], { type: "application/json" }));
+    const url = URL.createObjectURL(new Blob([exportJson(saved, history)], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
     a.download = `house-of-physio-settings-${todayISO()}.json`;
@@ -227,11 +269,13 @@ export default function App() {
 
   const doImport = async (file: File | undefined) => {
     if (!file) return;
-    const data = importJson(await file.text());
+    const text = await file.text();
+    const data = importJson(text);
     if (!data) return flash("That file isn't a settings file from this app.");
     if (!window.confirm("Replace the clinic details and design in this browser with this file?")) return;
     setSaved(data);
     setInvoice((x) => ({ ...x, number: data.settings.nextNumber }));
+    setHistory((h) => mergeHistory(h, importHistory(text)));
     flash("Settings imported.");
   };
 
@@ -256,7 +300,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <strong>{c.name || "Invoices"}</strong>
-          <span className="badge" title="Patient details are never saved or sent anywhere">Nothing leaves your device</span>
+          <span className="badge" title={history.on ? "Past invoices are kept in this browser only" : "Patient details are never saved or sent anywhere"}>Nothing leaves your device</span>
         </div>
         <div className="actions">
           <button type="button" onClick={newInvoice}>New invoice</button>
@@ -553,6 +597,12 @@ export default function App() {
           </div>
           ) : null}
 
+          {tab === "history" ? (
+            <HistoryTab history={history} ok={historyOk} onChange={setHistory}
+              onOpen={(p) => openPast(p.invoice, `Opened ${p.number}.`)}
+              onRepeat={(p) => openPast(nextFor(p.invoice, saved.settings.nextNumber), "New invoice for the same patient. Check the sessions and dates.")} />
+          ) : null}
+
           {tab === "backup" ? (
           <div className="tab-body">
             <p className="hint">
@@ -561,6 +611,7 @@ export default function App() {
               file now and then (and after big changes) and keep it on your computer or Google Drive.
               To use the app on your phone or another computer, open the setup link there, or load the backup file.
               Logo and signature aren't in the link, but they are in the backup file.
+              {history.items.length ? " Past invoices are in the backup file too, with patients' names, so keep it somewhere private." : ""}
             </p>
             <button type="button" className="chip" onClick={copySetupLink}>Copy setup link</button>
             {setupLink ? (
@@ -593,6 +644,68 @@ export default function App() {
           <button type="button" className="primary" onClick={download}>Download</button>
         </div>
       </footer>
+    </div>
+  );
+}
+
+/** Past invoices: off until the clinic switches it on, because they hold patients' details. */
+function HistoryTab({ history, ok, onChange, onOpen, onRepeat }: {
+  history: History;
+  ok: boolean;
+  onChange: (fn: (h: History) => History) => void;
+  onOpen: (p: PastInvoice) => void;
+  onRepeat: (p: PastInvoice) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const found = search(history.items, query);
+  const due = history.items.reduce((sum, x) => sum + Math.max(0, x.balance), 0);
+  const setOn = (on: boolean) => {
+    if (!on && history.items.length) {
+      const n = history.items.length;
+      if (!window.confirm(`Stop keeping invoices and delete the ${n === 1 ? "one" : n} saved here? This can't be undone.`)) return;
+      return onChange(() => emptyHistory());
+    }
+    onChange((h) => ({ ...h, on }));
+  };
+  return (
+    <div className="tab-body">
+      <Check label="Keep a copy of each invoice in this browser" checked={history.on} onChange={setOn} />
+      <p className="hint">
+        Saved when you download, share or print. Copies include the patient's name and phone, stay on this device, and
+        aren't in the setup link. Anyone who can open this browser can see them, so use it only on the clinic's own device.
+      </p>
+      {!ok ? <p className="warn">Not saving: this browser's storage is blocked or full. Use Backup → Download backup file.</p> : null}
+      {history.on && !history.items.length ? <p className="empty">Nothing here yet. The next invoice you download, share or print appears here.</p> : null}
+      {history.items.length ? (
+        <>
+          <Text label="Search by name, phone or invoice number" value={query} onChange={setQuery} />
+          <p className="sum">
+            {history.items.length} {history.items.length === 1 ? "invoice" : "invoices"}{due > 0 ? ` · ${inr(due)} still due` : ""}
+          </p>
+          {!found.length ? <p className="empty">No invoice matches "{query.trim()}".</p> : null}
+          <ul className="past">
+            {found.map((p) => (
+              <li key={p.number}>
+                <div className="past-top">
+                  <b>{p.invoice.patientName || "No name"}</b>
+                  <b>{inr(p.total)}</b>
+                </div>
+                <div className="past-sub">
+                  <span>{p.number} · {p.invoice.date.split("-").reverse().join("/")}</span>
+                  <span className={p.balance > 0 ? "due" : "paid"}>{p.balance > 0 ? `${inr(p.balance)} due` : "Paid"}</span>
+                </div>
+                <div className="chips">
+                  <button type="button" className="chip" onClick={() => onOpen(p)} aria-label={`Open invoice ${p.number}`}>Open</button>
+                  <button type="button" className="chip" onClick={() => onRepeat(p)} aria-label={`New invoice like ${p.number}`}>New for this patient</button>
+                  <button type="button" className="btn-remove text" aria-label={`Delete invoice ${p.number}`} onClick={() => {
+                    if (window.confirm(`Delete ${p.number} from this browser? This can't be undone.`)) onChange((h) => forget(h, p.number));
+                  }}>Delete</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
     </div>
   );
 }
