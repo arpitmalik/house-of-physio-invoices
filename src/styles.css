@@ -156,3 +156,13 @@ output { display: block; padding: 8px 0; font-weight: 600; }
 .upi-preview { display: flex; gap: 12px; align-items: center; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; margin: 6px 0 10px; }
 .upi-preview img { width: 112px; height: 112px; image-rendering: pixelated; }
 .upi-preview .hint { margin: 2px 0 0; }
+
+/* past invoices */
+.past { list-style: none; margin: 8px 0 0; padding: 0; }
+.past li { border-top: 1px solid var(--line); padding: 12px 0 6px; }
+.past-top, .past-sub { display: flex; justify-content: space-between; gap: 12px; }
+.past-top b:first-child { min-width: 0; overflow-wrap: anywhere; }
+.past-top b:last-child { white-space: nowrap; }
+.past-sub { font-size: 13px; color: var(--muted); }
+.past-sub .due { color: #93370d; font-weight: 600; }
+.past-sub .paid { color: #05603a; }

@@ -14,7 +14,9 @@ Runs entirely in the browser: no server, no login, no database, nothing sent any
 
 ## What is saved, and where
 Only in this browser's storage: clinic details, bank/UPI, design, price list, next invoice number.
-Patient details and sessions are never saved.
+Patient details and sessions are not saved unless you switch on **History → Keep a copy of each invoice in this browser**.
+Then each invoice you download, share or print is kept here (with the patient's name and phone), so it can be found, opened
+again or repeated. Copies stay in this browser: they're in the backup file, never in the setup link.
 To use it on another device: **Other devices & backup → Copy setup link**, open it there.
 The link contains bank and UPI details, so keep it private. Logo and signature aren't in the link
 (add them on each device, or use the backup file).

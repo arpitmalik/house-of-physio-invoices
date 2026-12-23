@@ -1,4 +1,4 @@
-import type { Clinic, Design, InvoiceData, Saved, SectionId, Settings } from "./types";
+import { PAY_MODES, type Clinic, type Design, type InvoiceData, type Saved, type SectionId, type Settings } from "./types";
 
 export const STORAGE_KEY = "hop-invoice:v1";
 
@@ -147,6 +147,23 @@ export function normalise(incoming: unknown): Saved {
   return s;
 }
 
+/** An invoice read back from storage or a file: every field is there and has the right type. */
+export function normaliseInvoice(incoming: unknown): InvoiceData {
+  const out = mergeKnown(blankInvoice(1), incoming);
+  const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const rows = (list: unknown[]) => list.filter(isObj);
+  out.items = rows(out.items).map((x) => ({
+    id: str(x.id) || uid(), date: str(x.date), description: str(x.description), sac: str(x.sac), qty: num(x.qty),
+    unit: str(x.unit), rate: num(x.rate), discount: num(x.discount), gstRate: num(x.gstRate),
+  }));
+  out.payments = rows(out.payments).map((x) => ({
+    id: str(x.id) || uid(), amount: num(x.amount), mode: PAY_MODES.find((m) => m === x.mode) ?? "UPI",
+  }));
+  out.customFields = rows(out.customFields).map((x) => ({ id: str(x.id) || uid(), label: str(x.label), value: str(x.value) }));
+  return out;
+}
+
 /** Storage can be blocked (private mode) or full: the app keeps working, it just doesn't save. */
 export function load(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): Saved {
   try {
@@ -190,7 +207,8 @@ const fromB64Url = (s: string) => {
  * the link short.
  */
 export function makeSetupLink(data: Saved, baseUrl: string): string {
-  const slim: Saved = { ...data, clinic: { ...data.clinic, logo: "", signature: "" } };
+  // Named one by one: nothing else that might be handed in (past invoices) can end up in a link.
+  const slim: Saved = { version: data.version, clinic: { ...data.clinic, logo: "", signature: "" }, design: data.design, settings: data.settings };
   return `${baseUrl.split("#")[0]}#setup=${toB64Url(JSON.stringify(slim))}`;
 }
 
@@ -218,7 +236,9 @@ export function applySetup(current: Saved, incoming: Saved): Saved {
 
 // ---------- export / import ----------
 
-export const exportJson = (data: Saved) => JSON.stringify(data, null, 2);
+/** The backup file: the settings, plus past invoices when there are any. */
+export const exportJson = (data: Saved, history?: { items: unknown[] }) =>
+  JSON.stringify(history?.items.length ? { ...data, history } : data, null, 2);
 
 export function importJson(text: string): Saved | null {
   try {
